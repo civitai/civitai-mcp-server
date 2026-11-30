@@ -164,7 +164,7 @@ export async function uploadImage(
   }
 
   // 1. Presign
-  const presign = await services.rest.post<{ id: string; uploadURL: string }>('/image-upload', {});
+  const presign = await services.rest.post<{ id: string; uploadURL: string }>('/image-upload', { contentType });
   if (!presign?.id || !presign?.uploadURL) {
     throw new Error('image-upload did not return id + uploadURL');
   }
