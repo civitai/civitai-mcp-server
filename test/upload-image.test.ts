@@ -42,7 +42,7 @@ const avifCompatible = Buffer.concat([
 ]);
 
 const html = Buffer.from('<!doctype html><html><body>hello</body></html>');
-const json = Buffer.from('{"access_token":"x","expires_in":3600}');
+const json = Buffer.from('{"hello":"world"}');
 const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypisom'), Buffer.alloc(12)]);
 
 let services: Services;
