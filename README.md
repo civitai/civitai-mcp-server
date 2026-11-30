@@ -328,7 +328,7 @@ registry.
 
 | Tool | Auth | Hints | Description |
 |---|---|---|---|
-| `upload_image` | required |  | Upload an image to Civitai from a URL or base64 data. Returns the image UUID (and probed dimensions) needed to set article covers and announcement images. Chains the presign + PUT upload internally. |
+| `upload_image` | required |  | Upload an image (PNG, JPEG, GIF, WebP or AVIF) to Civitai from a URL or base64 data. Content that is not one of those formats is refused. Returns the image UUID (and probed dimensions) needed to set article covers and announcement images. Chains the presign + PUT upload internally. |
 
 ### Platform feedback
 
