@@ -127,7 +127,7 @@ describe('uploadImage uploads supported images with the detected type', () => {
   ])('%s from a URL with a wrong Content-Type is PUT as the detected type', async (_l, bytes, type, dims) => {
     serve(bytes, 'application/octet-stream');
     const out = await uploadImage(services, { url: 'https://example.test/a', contentType: 'text/plain' });
-    expect(presign).toHaveBeenCalledWith('/image-upload', {});
+    expect(presign).toHaveBeenCalledWith('/image-upload', { contentType: type });
     expect(put).toHaveBeenCalledTimes(1);
     expect(put.mock.calls[0]![0]).toBe('https://bucket.test/put');
     expect(putContentType()).toBe(type);
@@ -142,5 +142,14 @@ describe('uploadImage uploads supported images with the detected type', () => {
   ])('%s as base64 data labelled image/gif is PUT as the detected type', async (_l, bytes, type) => {
     await uploadImage(services, { data: `data:image/gif;base64,${bytes.toString('base64')}`, contentType: 'image/gif' });
     expect(putContentType()).toBe(type);
+    expect(presign).toHaveBeenCalledWith('/image-upload', { contentType: type });
+  });
+
+  it('the presign body type and the PUT Content-Type are the same string', async () => {
+    serve(png, 'application/octet-stream');
+    await uploadImage(services, { url: 'https://example.test/a' });
+    const body = presign.mock.calls[0]![1] as { contentType: string };
+    expect(body.contentType).toBe('image/png');
+    expect(putContentType()).toBe(body.contentType);
   });
 });
