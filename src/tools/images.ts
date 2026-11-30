@@ -48,18 +48,40 @@ export interface UploadedImage {
   contentType?: string;
 }
 
-/** Read PNG/JPEG/GIF/WebP dimensions from a buffer header (best-effort, no deps). */
+/** The formats uploadImage accepts, named in its refusal. */
+export const SUPPORTED_IMAGE_FORMATS = 'PNG, JPEG, GIF, WebP or AVIF';
+
+/** AVIF is an ISO-BMFF file whose leading 'ftyp' box names the avif/avis brand. */
+function isAvif(buf: Buffer): boolean {
+  if (buf.length < 16 || buf.toString('ascii', 4, 8) !== 'ftyp') return false;
+  const boxEnd = Math.min(buf.readUInt32BE(0), buf.length);
+  const isAvifBrand = (at: number) => {
+    const brand = buf.toString('ascii', at, at + 4);
+    return brand === 'avif' || brand === 'avis';
+  };
+  if (isAvifBrand(8)) return true;
+  // Compatible brands follow major_brand (8) and minor_version (12).
+  for (let at = 16; at + 4 <= boxEnd; at += 4) if (isAvifBrand(at)) return true;
+  return false;
+}
+
+/**
+ * Detect PNG/JPEG/GIF/WebP/AVIF from the file signature and read dimensions
+ * where the header carries them (best-effort, no deps). No contentType means
+ * the bytes are not one of those formats.
+ */
 export function probeImageSize(buf: Buffer): { width?: number; height?: number; contentType?: string } {
   // PNG: \x89PNG\r\n\x1a\n then IHDR at offset 16 (width), 20 (height)
-  if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+  if (buf.length >= 24 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
     return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20), contentType: 'image/png' };
   }
-  // GIF: 'GIF8' then LE width/height at offset 6/8
-  if (buf.length >= 10 && buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) {
+  // GIF: 'GIF87a' or 'GIF89a' then LE width/height at offset 6/8
+  const gifHeader = buf.toString('ascii', 0, 6);
+  if (buf.length >= 10 && (gifHeader === 'GIF87a' || gifHeader === 'GIF89a')) {
     return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8), contentType: 'image/gif' };
   }
-  // JPEG: scan SOF markers
-  if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+  // JPEG: SOI marker followed by another marker, then scan SOF markers
+  if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
     let offset = 2;
     while (offset + 9 < buf.length) {
       if (buf[offset] !== 0xff) {
@@ -89,6 +111,7 @@ export function probeImageSize(buf: Buffer): { width?: number; height?: number; 
   if (buf.length >= 16 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
     return { contentType: 'image/webp' };
   }
+  if (isAvif(buf)) return { contentType: 'image/avif' };
   return {};
 }
 
@@ -96,7 +119,9 @@ export function probeImageSize(buf: Buffer): { width?: number; height?: number; 
  * Two-step image upload, chaining the presign + PUT. Returns the UUID that
  * Civitai expects in article covers / announcement images (NOT an http URL).
  *
- * Source can be a remote URL (fetched here) or raw base64 bytes.
+ * Source can be a remote URL (fetched here) or raw base64 bytes. The bytes must
+ * be a supported image format; the type is detected from them, so a caller's
+ * `contentType` and the URL's Content-Type header are not used.
  */
 export async function uploadImage(
   services: Services,
@@ -106,14 +131,12 @@ export async function uploadImage(
   const maxBytes = services.config.uploadMaxBytes ?? DEFAULT_MAX_IMAGE_BYTES;
   const allowedHosts = services.config.uploadAllowedHosts;
   let bytes: Buffer;
-  let contentType = source.contentType;
 
   if (source.url) {
     // User-supplied URL: route through the SSRF-hardened fetcher (the in-cluster
     // server must not fetch internal/metadata endpoints) and cap the download.
     const res = await safeFetchUrl(source.url, {}, allowedHosts);
     if (!res.ok) throw new Error(`Failed to fetch image from URL: ${res.status} ${res.statusText}`);
-    contentType = contentType ?? res.headers.get('content-type') ?? undefined;
     bytes = await readBodyCapped(res, maxBytes);
   } else if (source.data) {
     const cleaned = source.data.replace(/^data:[^;]+;base64,/, '');
@@ -134,7 +157,11 @@ export async function uploadImage(
   }
 
   const probed = probeImageSize(bytes);
-  contentType = contentType ?? probed.contentType ?? 'application/octet-stream';
+  const contentType = probed.contentType;
+  if (!contentType) {
+    const from = source.url ? ` (fetched from ${source.url})` : '';
+    throw new Error(`Content is not a supported image (${SUPPORTED_IMAGE_FORMATS})${from}`);
+  }
 
   // 1. Presign
   const presign = await services.rest.post<{ id: string; uploadURL: string }>('/image-upload', {});
@@ -162,11 +189,14 @@ export const imageTools: ToolModule = (reg) => {
     {
       title: 'Upload image',
       description:
-        'Upload an image to Civitai from a URL or base64 data. Returns the image UUID (and probed dimensions) needed to set article covers and announcement images. Chains the presign + PUT upload internally.',
+        'Upload an image (PNG, JPEG, GIF, WebP or AVIF) to Civitai from a URL or base64 data. Content that is not one of those formats is refused. Returns the image UUID (and probed dimensions) needed to set article covers and announcement images. Chains the presign + PUT upload internally.',
       inputSchema: {
         url: z.string().url().optional().describe('Remote image URL to fetch and upload'),
         data: z.string().optional().describe('Base64-encoded image bytes (data: URI prefix is stripped)'),
-        contentType: z.string().optional().describe('MIME type override, e.g. image/png'),
+        contentType: z
+          .string()
+          .optional()
+          .describe('Ignored: the type is detected from the image bytes. Kept so existing callers still validate.'),
       },
       annotations: { readOnlyHint: false },
     },
