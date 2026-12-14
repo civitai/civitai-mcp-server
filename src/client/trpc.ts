@@ -129,6 +129,22 @@ export function browsingLevelFromUser(user: unknown): number | undefined {
   return (u.browsingLevel & ALL_BROWSING_LEVELS) || PUBLIC_BROWSING_LEVEL;
 }
 
+/** The ratings a request may ask for, as NsfwLevel bits. */
+export const CONTENT_LEVELS = { PG: 1, PG13: 2, R: 4, X: 8, XXX: 16 } as const;
+export type ContentLevel = keyof typeof CONTENT_LEVELS;
+
+/**
+ * The level a search runs at when the request names `contentLevel`: the requested
+ * ratings ANDed with the account level (PG when there is none), so a request can
+ * only narrow. 0 means nothing requested is allowed. Undefined when the request
+ * names none, so the account level (or the site default) applies unchanged.
+ */
+export function narrowBrowsingLevel(account: number | undefined, requested?: ContentLevel[]): number | undefined {
+  if (!requested?.length) return account;
+  const mask = requested.reduce((m, r) => m | CONTENT_LEVELS[r], 0);
+  return mask & (account ?? PUBLIC_BROWSING_LEVEL);
+}
+
 /** True only when the user allows every level: the sole case /api/v1/models may get nsfw=true. */
 export function allowsAllLevels(level: number | undefined): boolean {
   return level !== undefined && (level & ALL_BROWSING_LEVELS) === ALL_BROWSING_LEVELS;
