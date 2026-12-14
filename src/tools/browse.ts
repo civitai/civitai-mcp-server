@@ -105,6 +105,16 @@ async function imageGetFallback(
   return image.ingestion === 'Scanned' ? { kind: 'hidden' } : null;
 }
 
+/**
+ * The browsing-level rule search_images and get_image follow, stated in both tool
+ * descriptions so a caller is not left to infer it from missing results.
+ */
+const IMAGE_LEVEL_NOTE =
+  'Content rating: results are limited to the site\'s public default level (PG), including your own images, ' +
+  'unless this server is deployed with FORWARD_USER_BROWSING_LEVEL on; then it uses your account\'s browsing level, ' +
+  'which the site still caps at PG-13 where it restricts mature content by region. ' +
+  'An API key\'s scope (even a Full key) does not raise the level.';
+
 export const browseTools: ToolModule = (reg) => {
   reg(
     'search_models',
@@ -238,7 +248,8 @@ export const browseTools: ToolModule = (reg) => {
     {
       title: 'Search images',
       description:
-        'Search Civitai images with full generation metadata (prompt, negative, sampler, steps, CFG, seed, resources). Filter by query, model, version, base model, creator, type. Returns nextCursor for pagination.',
+        'Search Civitai images with full generation metadata (prompt, negative, sampler, steps, CFG, seed, resources). Filter by query, model, version, base model, creator, type. Returns nextCursor for pagination. ' +
+        IMAGE_LEVEL_NOTE,
       inputSchema: {
         query: z.string().optional().describe('Free-text search over prompts/tags'),
         modelId: z.number().int().optional().describe('Filter to images made with this model'),
@@ -291,7 +302,8 @@ export const browseTools: ToolModule = (reg) => {
       title: 'Get image details',
       description:
         'Fetch full generation metadata for image(s) by ID (batch, concurrency 3): prompt, negative prompt, sampler, steps, CFG, seed, and the resources used. There is no /images/:id endpoint upstream; this queries /images?imageId=<id>&withMeta=true. ' +
-        'A new image stays hidden until its scan finishes: with your own API key (MediaRead scope), your own not-yet-scanned image is listed under `processing` instead of failing as not found, your own blocked image under `blocked`, and your own image whose scan failed under `failed`.',
+        'A new image stays hidden until its scan finishes: with your own API key (MediaRead scope), your own not-yet-scanned image is listed under `processing` instead of failing as not found, your own blocked image under `blocked`, and your own image whose scan failed under `failed`. ' +
+        IMAGE_LEVEL_NOTE,
       inputSchema: {
         ids: z.array(z.number().int()).min(1).max(20).describe('Image IDs to fetch'),
       },
@@ -323,7 +335,7 @@ export const browseTools: ToolModule = (reg) => {
           if (fallback?.kind === 'failed') return { failed: fallback.image };
           if (fallback?.kind === 'hidden') {
             throw new Error(
-              `Image ${id} exists but the image search does not return it for you (for example, it is rated above your browsing level)`
+              `Image ${id} exists but the image search does not return it for you (for example, it is rated above the browsing level this server searches at; see the get_image description)`
             );
           }
           if (fallback?.kind === 'unchecked') {
