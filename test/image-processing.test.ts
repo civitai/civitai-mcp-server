@@ -133,7 +133,7 @@ describe('get_image reports processing for the caller’s own unscanned image', 
         {
           id: 7322,
           error:
-            'Image 7322 exists but the image search does not return it for you (for example, it is rated above your browsing level)',
+            'Image 7322 exists but the image search does not return it for you (for example, it is rated above the browsing level this server searches at; see the get_image description)',
         },
       ],
     });
