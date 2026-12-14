@@ -52,6 +52,14 @@ const postImageInput = z
     width: z.number().int().optional().describe('Image width in px'),
     height: z.number().int().optional().describe('Image height in px'),
     type: z.enum(['image', 'video', 'audio']).optional().describe('Media type (default image)'),
+    techniques: z
+      .array(z.string())
+      .optional()
+      .describe('Technique names for this image, e.g. "txt2img", "img2img", "inpainting" (case-insensitive; an unknown name is an error that lists the valid ones)'),
+    hideMeta: z
+      .boolean()
+      .optional()
+      .describe("Hide this image's prompt and generation data from other viewers (the post editor's Hide prompt toggle)"),
   })
   .refine((v) => !!v.uuid || !!v.url, { message: 'Each image needs a uuid or a url' });
 
@@ -65,6 +73,24 @@ async function resolveImageUuid(
   return { uuid: up.uuid, width: img.width ?? up.width, height: img.height ?? up.height };
 }
 
+interface Technique {
+  id: number;
+  name: string;
+}
+
+/** Map technique names to ids via technique.getAll; throws on an unknown name, before anything is created. */
+async function resolveTechniqueIds(services: Services, names: string[]): Promise<Map<string, number>> {
+  const all = await services.trpc.call<Technique[]>('technique.getAll', undefined, 'GET');
+  const byName = new Map((all ?? []).map((t) => [t.name.toLowerCase(), t.id]));
+  const unknown = names.filter((n) => !byName.has(n.toLowerCase()));
+  if (unknown.length) {
+    throw new Error(
+      `Unknown technique(s): ${unknown.join(', ')}. Valid techniques: ${(all ?? []).map((t) => t.name).join(', ')}`
+    );
+  }
+  return new Map(names.map((n) => [n, byName.get(n.toLowerCase())!]));
+}
+
 export const postTools: ToolModule = (reg) => {
   reg(
     'create_post',
@@ -76,6 +102,7 @@ export const postTools: ToolModule = (reg) => {
         'attaches every image (in the given order), and optionally publishes — handling cleanup itself if any part fails. ' +
         'Each image is supplied by a pre-uploaded UUID or a URL (uploaded automatically first). ' +
         'Set publish=true to publish immediately (default false leaves it as a draft you can publish later with publish_post). ' +
+        'Per image, `techniques` sets its techniques and `hideMeta` hides its prompt. These are applied to the draft before it is published; if applying them fails, the post is left as a draft and the error names it. ' +
         'New images are processing until their scan finishes and stay hidden until then (returned as processingImageIds); do not delete the post meanwhile. ' +
         'Requires an onboarded, non-muted account and the MediaWrite scope (a Full API key works).',
       inputSchema: {
@@ -96,6 +123,14 @@ export const postTools: ToolModule = (reg) => {
     async (args, services) => {
       services.auth.requireKey();
 
+      const techniqueNames = [...new Set(args.images.flatMap((img) => img.techniques ?? []))];
+      const techniqueIds = techniqueNames.length
+        ? await resolveTechniqueIds(services, techniqueNames)
+        : new Map<string, number>();
+      // post.createWithImages ignores per-image techniques and hideMeta, so they are set on
+      // the draft afterwards, and the post is published only once they are in place.
+      const hasImageSettings = args.images.some((img) => img.techniques?.length || img.hideMeta);
+
       // Resolve each image to its upload UUID and build images[] with sequential
       // index. `url` carries the UUID (not an http URL), same as article covers.
       const images: Array<Record<string, unknown>> = [];
@@ -113,7 +148,7 @@ export const postTools: ToolModule = (reg) => {
         images.push(img);
       }
 
-      const input: Record<string, unknown> = { images, publish: args.publish };
+      const input: Record<string, unknown> = { images, publish: args.publish && !hasImageSettings };
       if (args.title) input.title = args.title;
       if (args.detail) input.detail = args.detail;
       if (args.tags?.length) input.tags = args.tags;
@@ -125,6 +160,40 @@ export const postTools: ToolModule = (reg) => {
 
       const imageIds = res.imageIds ?? [];
       const url = `${services.config.webUrl}/posts/${res.id}`;
+      let publishedAt = res.publishedAt ?? null;
+
+      if (hasImageSettings) {
+        let step = 'setting its image techniques/hideMeta';
+        try {
+          // imageIds come back in index order, which is the order of args.images.
+          if (imageIds.length !== args.images.length) {
+            throw new Error(`expected ${args.images.length} image ids, got ${imageIds.length}`);
+          }
+          const pairs = args.images.flatMap((img, i) =>
+            (img.techniques ?? []).map((name) => ({ imageId: imageIds[i]!, techniqueId: techniqueIds.get(name)! }))
+          );
+          if (pairs.length) await services.trpc.call('image.addTechniques', { data: pairs });
+          for (let i = 0; i < args.images.length; i++) {
+            if (args.images[i]!.hideMeta) {
+              await services.trpc.call('post.updateImage', { id: imageIds[i]!, hideMeta: true });
+            }
+          }
+          if (args.publish) {
+            step = 'publishing it';
+            const publish: Record<string, unknown> = { id: res.id, publishedAt: new Date().toISOString() };
+            if (args.collectionId) publish.collectionId = args.collectionId;
+            await services.trpc.call('post.update', publish, 'POST', { publishedAt: ['Date'] });
+            publishedAt = publish.publishedAt as string;
+          }
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err);
+          throw new Error(
+            `Post ${res.id} was created as a draft, but ${step} failed${
+              args.publish ? ', so it is not published' : ''
+            }: ${reason}. Draft: ${url}`
+          );
+        }
+      }
       // Every attached image is a new row that the site has only just queued for
       // scanning (its scan result arrives later, by callback), so all of them are
       // still processing when this returns, and stay hidden until scanned.
@@ -140,7 +209,7 @@ export const postTools: ToolModule = (reg) => {
           imageIds,
           processingImageIds,
           published: args.publish,
-          publishedAt: res.publishedAt ?? null,
+          publishedAt,
           nsfwLevel: res.nsfwLevel,
           url,
         }

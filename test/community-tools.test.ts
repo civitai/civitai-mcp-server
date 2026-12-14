@@ -537,3 +537,78 @@ describe('notification categories', () => {
     expect(() => parse(mark.schema, { category: 'Referral' })).not.toThrow();
   });
 });
+
+describe('create_post per-image techniques and hideMeta', () => {
+  const TECHNIQUES = [
+    { id: 1, name: 'txt2img', type: 'Image' },
+    { id: 3, name: 'inpainting', type: 'Image' },
+  ];
+
+  it('sets them on the draft, then publishes', async () => {
+    const { schema, handler } = collect(postTools).get('create_post')!;
+    const svc = services();
+    const calls = stubTrpc(svc, (procedure) => {
+      if (procedure === 'technique.getAll') return TECHNIQUES;
+      if (procedure === 'post.createWithImages') return { id: 40, imageIds: [101, 102] };
+      return {};
+    });
+
+    const res = await handler(
+      parse(schema, {
+        images: [
+          { uuid: 'a', techniques: ['TXT2IMG', 'inpainting'] },
+          { uuid: 'b', hideMeta: true },
+        ],
+        collectionId: 9,
+        publish: true,
+      }),
+      svc
+    );
+
+    expect(calls.map((c) => c.procedure)).toEqual([
+      'technique.getAll',
+      'post.createWithImages',
+      'image.addTechniques',
+      'post.updateImage',
+      'post.update',
+    ]);
+    expect((calls[1]!.input as Record<string, unknown>).publish).toBe(false);
+    expect(calls[2]!.input).toEqual({
+      data: [
+        { imageId: 101, techniqueId: 1 },
+        { imageId: 101, techniqueId: 3 },
+      ],
+    });
+    expect(calls[3]!.input).toEqual({ id: 102, hideMeta: true });
+    expect(calls[4]!.input).toMatchObject({ id: 40, collectionId: 9 });
+    expect(calls[4]!.meta).toEqual({ publishedAt: ['Date'] });
+    expect(res.structuredContent).toMatchObject({ id: 40, published: true });
+    expect((res.structuredContent as { publishedAt: unknown }).publishedAt).toEqual(expect.any(String));
+  });
+
+  it('refuses an unknown technique before creating anything', async () => {
+    const { schema, handler } = collect(postTools).get('create_post')!;
+    const svc = services();
+    const calls = stubTrpc(svc, (procedure) => (procedure === 'technique.getAll' ? TECHNIQUES : {}));
+
+    await expect(
+      handler(parse(schema, { images: [{ uuid: 'a', techniques: ['outpaint'] }], publish: true }), svc)
+    ).rejects.toThrow('Unknown technique(s): outpaint. Valid techniques: txt2img, inpainting');
+    expect(calls.map((c) => c.procedure)).toEqual(['technique.getAll']);
+  });
+
+  it('leaves the post as an unpublished draft when a setting fails', async () => {
+    const { schema, handler } = collect(postTools).get('create_post')!;
+    const svc = services();
+    const calls = stubTrpc(svc, (procedure) => {
+      if (procedure === 'post.createWithImages') return { id: 41, imageIds: [201] };
+      if (procedure === 'post.updateImage') throw new Error('FORBIDDEN');
+      return {};
+    });
+
+    await expect(
+      handler(parse(schema, { images: [{ uuid: 'a', hideMeta: true }], publish: true }), svc)
+    ).rejects.toThrow(/Post 41 was created as a draft, but setting its image techniques\/hideMeta failed, so it is not published: FORBIDDEN/);
+    expect(calls.map((c) => c.procedure)).not.toContain('post.update');
+  });
+});
